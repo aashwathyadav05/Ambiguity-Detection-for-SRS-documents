@@ -23,18 +23,14 @@ if str(PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT))
 
 from src.utils import rule_based_ambiguity
+from src.model import ID2LABEL
+from src.training import load_logit_bias, apply_logit_bias
 
 # ─────────────────────────────────────────────
 #  Constants
 # ─────────────────────────────────────────────
-LABEL_NAMES = {
-    0: "Lexical",
-    1: "Syntactic",
-    2: "Semantic",
-    3: "Syntax",
-    4: "Pragmatic",
-    5: "Clean",
-}
+# Shared with training (src/model.py) so class ids always mean the same thing
+LABEL_NAMES = ID2LABEL
 
 LABEL_DESC = {
     "Lexical":   "A word has multiple meanings (e.g., 'process', 'handle', 'light').",
@@ -62,18 +58,21 @@ MODEL_PATH = PROJECT_ROOT / "models" / "roberta-ambiguity-final"
 _tokenizer = None
 _model = None
 _model_loaded = False
+_logit_bias = None   # per-class decision bias tuned during training (optional)
 
 
 def _load_model():
     """Load model once at startup."""
-    global _tokenizer, _model, _model_loaded
+    global _tokenizer, _model, _model_loaded, _logit_bias
     if MODEL_PATH.exists():
         try:
             _tokenizer = AutoTokenizer.from_pretrained(str(MODEL_PATH))
             _model = AutoModelForSequenceClassification.from_pretrained(str(MODEL_PATH))
             _model.eval()
+            _logit_bias = load_logit_bias(MODEL_PATH)
             _model_loaded = True
-            print(f"[OK] Model loaded from {MODEL_PATH}")
+            print(f"[OK] Model loaded from {MODEL_PATH}"
+                  + (" (with tuned logit bias)" if _logit_bias else ""))
         except Exception as e:
             print(f"[FAIL] Failed to load model: {e}")
             _model_loaded = False
@@ -135,8 +134,9 @@ def predict_sentence(sentence: str) -> dict:
     with torch.no_grad():
         logits = _model(**inputs).logits
 
-    probs = torch.softmax(logits, dim=-1).squeeze().tolist()
-    pred_id = int(torch.argmax(logits))
+    adjusted = apply_logit_bias(logits, _logit_bias)
+    probs = torch.softmax(adjusted, dim=-1).squeeze(0).tolist()
+    pred_id = int(torch.argmax(adjusted, dim=-1))
     label = LABEL_NAMES[pred_id]
     conf = probs[pred_id]
 

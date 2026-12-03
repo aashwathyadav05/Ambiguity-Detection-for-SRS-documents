@@ -58,9 +58,6 @@ def rule_based_ambiguity(text: str) -> tuple[str, list[str]]:
     return primary_class, flags
 
 def compute_metrics(eval_pred):
-    """For Hugging Face Trainer."""
-    predictions, labels = eval_pred
-    pred_labels = predictions.argmax(-1)
-    precision, recall, f1, _ = precision_recall_fscore_support(labels, pred_labels, average='weighted')
-    acc = accuracy_score(labels, pred_labels)
-    return {"accuracy": acc, "f1": f1, "precision": precision, "recall": recall}
+    """For Hugging Face Trainer (re-exported from src.training; includes macro F1)."""
+    from .training import compute_metrics as _cm
+    return _cm(eval_pred)

@@ -2,50 +2,56 @@
 import argparse
 import sys
 from pathlib import Path
+
 import pandas as pd
 import torch
+from transformers import AutoTokenizer, AutoModelForSequenceClassification
 
 # Add project root to Python path
-PROJECT_ROOT = Path(__file__).parent.parent
-sys.path.append(str(PROJECT_ROOT))
+PROJECT_ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(PROJECT_ROOT))
 
-from src.model import AmbiguityRoBERTa, LABEL_MAP
+from src.model import ID2LABEL
 from src.utils import rule_based_ambiguity
+from src.training import load_logit_bias, apply_logit_bias
+
 
 def main():
     parser = argparse.ArgumentParser(description="Predict ambiguity in SRS requirements")
     parser.add_argument("--text", type=str, help="Single requirement text")
     parser.add_argument("--file", type=str, help="CSV file with 'text' column")
-    parser.add_argument("--model_path", type=str, default="models/roberta-ambiguity-final")
+    parser.add_argument("--model_path", type=str,
+                        default=str(PROJECT_ROOT / "models" / "roberta-ambiguity-final"))
+    parser.add_argument("--output", type=str, default="predictions.csv")
     args = parser.parse_args()
 
-    # Load model
-    model_obj = AmbiguityRoBERTa()
-    model_obj.model = model_obj.model.from_pretrained(args.model_path)
-    model_obj.tokenizer = model_obj.tokenizer.from_pretrained(args.model_path)
-    model_obj.model.eval()
+    if not args.text and not args.file:
+        parser.error("Provide --text or --file")
 
-    inverse_map = {v: k for k, v in LABEL_MAP.items()}
+    # Load the fine-tuned model directly (no roberta-base download)
+    tokenizer = AutoTokenizer.from_pretrained(args.model_path)
+    model = AutoModelForSequenceClassification.from_pretrained(args.model_path)
+    model.eval()
+    bias = load_logit_bias(args.model_path)  # tuned during training, if present
 
     def predict_one(text: str):
         rule_class, rule_flags = rule_based_ambiguity(text)
 
-        inputs = model_obj.tokenizer(text, return_tensors="pt", truncation=True, max_length=128)
+        inputs = tokenizer(text, return_tensors="pt", truncation=True, max_length=128)
         with torch.no_grad():
-            outputs = model_obj.model(**inputs)
-            
-        probs = torch.softmax(outputs.logits, dim=-1).squeeze().tolist()
-        pred_idx = int(torch.argmax(outputs.logits))
-        model_conf = probs[pred_idx]
-        model_pred = inverse_map.get(pred_idx, "Unknown")
-        
+            logits = model(**inputs).logits
+
+        adjusted = apply_logit_bias(logits, bias)
+        probs = torch.softmax(adjusted, dim=-1).squeeze(0).tolist()
+        pred_idx = int(torch.argmax(adjusted, dim=-1))
+
         return {
             "text": text,
             "rule_class": rule_class,
             "rule_flags": rule_flags,
-            "model_pred": model_pred,
-            "model_conf": model_conf,
-            "all_probs": {inverse_map.get(i, f"Label_{i}"): p for i, p in enumerate(probs)}
+            "model_pred": ID2LABEL.get(pred_idx, f"Label_{pred_idx}"),
+            "model_conf": probs[pred_idx],
+            "all_probs": {ID2LABEL.get(i, f"Label_{i}"): p for i, p in enumerate(probs)},
         }
 
     if args.text:
@@ -57,12 +63,12 @@ def main():
         print("Model Probability Distribution:")
         for k, v in sorted(res['all_probs'].items(), key=lambda x: -x[1]):
             print(f"  {k}: {v:.2f}")
-    elif args.file:
+    else:
         df = pd.read_csv(args.file)
-        results = df['text'].apply(predict_one).apply(pd.Series)
+        results = df['text'].astype(str).apply(predict_one).apply(pd.Series)
         df = pd.concat([df, results.drop('text', axis=1)], axis=1)
-        df.to_csv("predictions.csv", index=False)
-        print(f"Predictions saved to predictions.csv ({len(df)} rows)")
+        df.to_csv(args.output, index=False)
+        print(f"Predictions saved to {args.output} ({len(df)} rows)")
 
 
 if __name__ == "__main__":
