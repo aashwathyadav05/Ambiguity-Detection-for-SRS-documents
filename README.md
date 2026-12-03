@@ -71,7 +71,6 @@ Ambiguity-Detection-for-SRS-documents/
 │   └── 01_exploration_and_training.ipynb
 │
 ├── requirements.txt           # Training/notebook dependencies
-├── app.py                     # Legacy Streamlit app (reference only)
 └── README.md
 ```
 
@@ -107,6 +106,20 @@ npm run dev
 3. Adjust the max sentences slider
 4. Click **Analyze Document**
 5. View sentence-level results with model predictions, confidence scores, and rule-based flags
+
+## Training the Model
+
+The backend needs a fine-tuned model in `models/roberta-ambiguity-final/` (git-ignored). Without it, the API falls back to rule-based heuristics only.
+
+```bash
+pip install -r requirements.txt
+python scripts/train.py --epochs 4      # saves to models/roberta-ambiguity-final
+python scripts/predict.py --text "The system should respond quickly."
+```
+
+Or run `notebooks/01_exploration_and_training.ipynb`, which saves to the same folder. A GPU is strongly recommended.
+
+**Labels:** `data/dataset.csv` has no header row; its second column holds integer labels 1–6. They are mapped to model classes 0–5 (Lexical, Syntactic, Semantic, Syntax, Pragmatic, Clean) in `src/model.py` (`DATASET_LABEL_TO_ID`). That order is assumed from the category list above, so check it against the dataset documentation and change only that dict if it differs.
 
 ## Model Choice: Why RoBERTa?
 
